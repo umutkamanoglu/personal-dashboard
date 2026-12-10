@@ -1,13 +1,19 @@
+mod data;
+
+use data::{AgendaItem, DashboardData, HomeWidget, TaskItem};
+use gpui_kit::AppContext as _;
 use gpui_kit::base::StyledExt;
-use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{
     ActiveTheme as _, Theme, ThemeMode,
     button::{Button, ButtonVariants as _},
+    input::{Input, InputEvent, InputState},
+    scroll::ScrollableElement,
 };
 use gpui_kit::*;
+use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Page {
+pub(crate) enum Page {
     Dashboard,
     Tasks,
     Notes,
@@ -67,16 +73,225 @@ impl Page {
 
 struct Dashboard {
     page: Page,
+    data: DashboardData,
+    task_input: Entity<InputState>,
+    note_input: Entity<InputState>,
+    agenda_input: Entity<InputState>,
+    agenda_time_input: Entity<InputState>,
+    _subscriptions: Vec<Subscription>,
+    focus_seconds_left: u32,
+    focus_running: bool,
+    focus_generation: u64,
 }
 
 impl Dashboard {
-    fn new() -> Self {
+    fn new(data: DashboardData, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let task_input = cx.new(|cx| InputState::new(window, cx).placeholder("Yeni görev ekle…"));
+        let note_input = cx.new(|cx| InputState::new(window, cx).placeholder("Kısa bir not yaz…"));
+        let agenda_input = cx.new(|cx| InputState::new(window, cx).placeholder("Etkinlik başlığı"));
+        let agenda_time_input = cx.new(|cx| InputState::new(window, cx).placeholder("09:30"));
+
+        let subscriptions = vec![
+            cx.subscribe_in(&task_input, window, |this, state, event, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.add_task(state.read(cx).value().to_string(), window, cx);
+                }
+            }),
+            cx.subscribe_in(&note_input, window, |this, state, event, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.add_note(state.read(cx).value().to_string(), window, cx);
+                }
+            }),
+            cx.subscribe_in(&agenda_input, window, |this, state, event, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    let title = state.read(cx).value().to_string();
+                    let time = this.agenda_time_input.read(cx).value().to_string();
+                    this.add_agenda_item(time, title, window, cx);
+                }
+            }),
+        ];
+
         Self {
             page: Page::Dashboard,
+            data,
+            task_input,
+            note_input,
+            agenda_input,
+            agenda_time_input,
+            _subscriptions: subscriptions,
+            focus_seconds_left: 25 * 60,
+            focus_running: false,
+            focus_generation: 0,
         }
     }
 
-    fn card(&self, title: &'static str, subtitle: &'static str, cx: &Context<Self>) -> Div {
+    fn persist(&self) {
+        if let Err(error) = self.data.save() {
+            eprintln!("Dashboard verisi kaydedilemedi: {error}");
+        }
+    }
+
+    fn add_task(&mut self, title: String, window: &mut Window, cx: &mut Context<Self>) {
+        let title = title.trim();
+        if title.is_empty() {
+            return;
+        }
+        self.data.tasks.push(TaskItem {
+            title: title.to_string(),
+            done: false,
+        });
+        self.task_input
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.persist();
+        cx.notify();
+    }
+
+    fn add_note(&mut self, note: String, window: &mut Window, cx: &mut Context<Self>) {
+        let note = note.trim();
+        if note.is_empty() {
+            return;
+        }
+        self.data.notes.push(note.to_string());
+        self.note_input
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.persist();
+        cx.notify();
+    }
+
+    fn add_agenda_item(
+        &mut self,
+        time: String,
+        title: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let time = time.trim();
+        let title = title.trim();
+        if title.is_empty() {
+            return;
+        }
+        self.data.agenda.push(AgendaItem {
+            time: if time.is_empty() {
+                "—".to_string()
+            } else {
+                time.to_string()
+            },
+            title: title.to_string(),
+        });
+        self.data
+            .agenda
+            .sort_by(|left, right| left.time.cmp(&right.time));
+        self.agenda_input
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.agenda_time_input
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.persist();
+        cx.notify();
+    }
+
+    fn toggle_task(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(task) = self.data.tasks.get_mut(index) {
+            task.done = !task.done;
+            self.persist();
+            cx.notify();
+        }
+    }
+
+    fn remove_task(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index < self.data.tasks.len() {
+            self.data.tasks.remove(index);
+            self.persist();
+            cx.notify();
+        }
+    }
+
+    fn remove_note(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index < self.data.notes.len() {
+            self.data.notes.remove(index);
+            self.persist();
+            cx.notify();
+        }
+    }
+
+    fn remove_agenda_item(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index < self.data.agenda.len() {
+            self.data.agenda.remove(index);
+            self.persist();
+            cx.notify();
+        }
+    }
+
+    fn toggle_widget(&mut self, widget: HomeWidget, cx: &mut Context<Self>) {
+        if let Some(index) = self.data.widgets.iter().position(|item| *item == widget) {
+            self.data.widgets.remove(index);
+        } else {
+            self.data.widgets.push(widget);
+        }
+        self.persist();
+        cx.notify();
+    }
+
+    fn move_widget(&mut self, index: usize, offset: isize, cx: &mut Context<Self>) {
+        let Some(target) = index.checked_add_signed(offset) else {
+            return;
+        };
+        if target < self.data.widgets.len() {
+            self.data.widgets.swap(index, target);
+            self.persist();
+            cx.notify();
+        }
+    }
+
+    fn toggle_focus(&mut self, cx: &mut Context<Self>) {
+        self.focus_running = !self.focus_running;
+        self.focus_generation = self.focus_generation.wrapping_add(1);
+        let generation = self.focus_generation;
+
+        if self.focus_running {
+            let weak = cx.entity().downgrade();
+            cx.spawn(async move |_, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    let updated = weak.update(cx, |this, cx| {
+                        if !this.focus_running || this.focus_generation != generation {
+                            return false;
+                        }
+                        if this.focus_seconds_left > 0 {
+                            this.focus_seconds_left -= 1;
+                        }
+                        if this.focus_seconds_left == 0 {
+                            this.focus_running = false;
+                        }
+                        cx.notify();
+                        this.focus_running
+                    });
+                    if !matches!(updated, Ok(true)) {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+        self.persist();
+        cx.notify();
+    }
+
+    fn reset_focus(&mut self, cx: &mut Context<Self>) {
+        self.focus_running = false;
+        self.focus_generation = self.focus_generation.wrapping_add(1);
+        self.focus_seconds_left = 25 * 60;
+        cx.notify();
+    }
+
+    fn format_focus_time(&self) -> String {
+        format!(
+            "{:02}:{:02}",
+            self.focus_seconds_left / 60,
+            self.focus_seconds_left % 60
+        )
+    }
+
+    fn card(&self, title: &str, subtitle: &str, cx: &Context<Self>) -> Div {
         div()
             .flex()
             .flex_col()
@@ -86,12 +301,17 @@ impl Dashboard {
             .border_1()
             .border_color(cx.theme().border)
             .bg(cx.theme().background)
-            .child(div().text_size(px(16.)).font_semibold().child(title))
+            .child(
+                div()
+                    .text_size(px(16.))
+                    .font_semibold()
+                    .child(title.to_string()),
+            )
             .child(
                 div()
                     .text_size(px(13.))
                     .text_color(cx.theme().muted_foreground)
-                    .child(subtitle),
+                    .child(subtitle.to_string()),
             )
     }
 
@@ -115,63 +335,435 @@ impl Dashboard {
 
         match self.page {
             Page::Dashboard => {
+                let widgets =
+                    self.data
+                        .widgets
+                        .iter()
+                        .copied()
+                        .enumerate()
+                        .map(|(index, widget)| {
+                            let (title, detail) = match widget {
+                                HomeWidget::Tasks => (
+                                    "Görev özeti",
+                                    format!(
+                                        "{} görev · {} tamamlandı",
+                                        self.data.tasks.len(),
+                                        self.data.tasks.iter().filter(|task| task.done).count()
+                                    ),
+                                ),
+                                HomeWidget::QuickNote => (
+                                    "Hızlı not",
+                                    "Notlarını tek tıkla aç ve düzenle.".to_string(),
+                                ),
+                                HomeWidget::Agenda => (
+                                    "Ajanda",
+                                    self.data.agenda.first().map_or_else(
+                                        || "Bugün için kayıt yok.".to_string(),
+                                        |item| format!("{} · {}", item.time, item.title),
+                                    ),
+                                ),
+                                HomeWidget::Focus => (
+                                    "Odak oturumu",
+                                    format!(
+                                        "{} · {}",
+                                        self.format_focus_time(),
+                                        if self.focus_running {
+                                            "devam ediyor"
+                                        } else {
+                                            "hazır"
+                                        }
+                                    ),
+                                ),
+                                HomeWidget::System => (
+                                    "Sistem durumu",
+                                    "Yerel çalışma alanı · bağlantı gerekmiyor".to_string(),
+                                ),
+                            };
+                            let remove =
+                                cx.listener(move |this, _, _, cx| this.toggle_widget(widget, cx));
+                            let destination = match widget {
+                                HomeWidget::Tasks => Page::Tasks,
+                                HomeWidget::QuickNote => Page::Notes,
+                                HomeWidget::Agenda => Page::Agenda,
+                                HomeWidget::Focus => Page::Focus,
+                                HomeWidget::System => Page::System,
+                            };
+                            let open = cx.listener(move |this, _, _, cx| {
+                                this.page = destination;
+                                cx.notify();
+                            });
+                            let up =
+                                cx.listener(move |this, _, _, cx| this.move_widget(index, -1, cx));
+                            let down =
+                                cx.listener(move |this, _, _, cx| this.move_widget(index, 1, cx));
+
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_3()
+                                .w(px(280.))
+                                .p_5()
+                                .rounded(px(14.))
+                                .border_1()
+                                .border_color(cx.theme().border)
+                                .bg(cx.theme().background)
+                                .child(div().text_size(px(16.)).font_semibold().child(title))
+                                .child(
+                                    div()
+                                        .text_size(px(13.))
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(detail),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .gap_1()
+                                        .child(
+                                            Button::new(format!("widget-up-{index}"))
+                                                .ghost()
+                                                .label("↑")
+                                                .on_click(up),
+                                        )
+                                        .child(
+                                            Button::new(format!("widget-down-{index}"))
+                                                .ghost()
+                                                .label("↓")
+                                                .on_click(down),
+                                        )
+                                        .child(
+                                            Button::new(format!("widget-open-{index}"))
+                                                .primary()
+                                                .label("Aç")
+                                                .on_click(open),
+                                        )
+                                        .child(
+                                            Button::new(format!("widget-remove-{index}"))
+                                                .ghost()
+                                                .label("Kaldır")
+                                                .on_click(remove),
+                                        ),
+                                )
+                        });
+                content = content.child(div().flex().flex_wrap().gap_4().children(widgets));
+            }
+            Page::Tasks => {
+                let rows = self.data.tasks.iter().enumerate().map(|(index, task)| {
+                    let title = task.title.clone();
+                    let done = task.done;
+                    let toggle = cx.listener(move |this, _, _, cx| this.toggle_task(index, cx));
+                    let remove = cx.listener(move |this, _, _, cx| this.remove_task(index, cx));
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .p_3()
+                        .rounded(px(10.))
+                        .bg(cx.theme().muted)
+                        .child(
+                            Button::new(format!("task-toggle-{index}"))
+                                .ghost()
+                                .label(format!("{}  {title}", if done { "✓" } else { "○" }))
+                                .on_click(toggle),
+                        )
+                        .child(
+                            Button::new(format!("task-remove-{index}"))
+                                .ghost()
+                                .label("Sil")
+                                .on_click(remove),
+                        )
+                });
+                content = content.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .p_5()
+                        .rounded(px(14.))
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_3()
+                                .child(
+                                    Input::new(&self.task_input)
+                                        .id("new-task")
+                                        .aria_label("Yeni görev"),
+                                )
+                                .child(Button::new("add-task").primary().label("Ekle").on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        let title = this.task_input.read(cx).value().to_string();
+                                        this.add_task(title, window, cx);
+                                    }),
+                                )),
+                        )
+                        .child(if self.data.tasks.is_empty() {
+                            div()
+                                .text_color(cx.theme().muted_foreground)
+                                .child("Henüz görev yok. Yeni bir görev ekleyerek başla.")
+                        } else {
+                            div().flex().flex_col().gap_2().children(rows)
+                        }),
+                );
+            }
+            Page::Notes => {
+                let rows = self.data.notes.iter().enumerate().map(|(index, note)| {
+                    let note = note.clone();
+                    let remove = cx.listener(move |this, _, _, cx| this.remove_note(index, cx));
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .p_3()
+                        .rounded(px(10.))
+                        .bg(cx.theme().muted)
+                        .child(div().flex_1().child(note))
+                        .child(
+                            Button::new(format!("note-remove-{index}"))
+                                .ghost()
+                                .label("Sil")
+                                .on_click(remove),
+                        )
+                });
+                content = content.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .p_5()
+                        .rounded(px(14.))
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_3()
+                                .child(
+                                    Input::new(&self.note_input)
+                                        .id("new-note")
+                                        .aria_label("Yeni not"),
+                                )
+                                .child(Button::new("add-note").primary().label("Kaydet").on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        let note = this.note_input.read(cx).value().to_string();
+                                        this.add_note(note, window, cx);
+                                    }),
+                                )),
+                        )
+                        .child(if self.data.notes.is_empty() {
+                            div()
+                                .text_color(cx.theme().muted_foreground)
+                                .child("Henüz not yok. Kısa bir not ekleyebilirsin.")
+                        } else {
+                            div().flex().flex_col().gap_2().children(rows)
+                        }),
+                );
+            }
+            Page::Agenda => {
+                let rows = self.data.agenda.iter().enumerate().map(|(index, item)| {
+                    let time = item.time.clone();
+                    let title = item.title.clone();
+                    let remove =
+                        cx.listener(move |this, _, _, cx| this.remove_agenda_item(index, cx));
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .p_3()
+                        .rounded(px(10.))
+                        .bg(cx.theme().muted)
+                        .child(
+                            div()
+                                .flex()
+                                .gap_4()
+                                .child(div().font_semibold().child(time))
+                                .child(title),
+                        )
+                        .child(
+                            Button::new(format!("agenda-remove-{index}"))
+                                .ghost()
+                                .label("Sil")
+                                .on_click(remove),
+                        )
+                });
+                content = content.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .p_5()
+                        .rounded(px(14.))
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_3()
+                                .child(
+                                    Input::new(&self.agenda_time_input)
+                                        .id("agenda-time")
+                                        .aria_label("Saat")
+                                        .w(px(100.)),
+                                )
+                                .child(
+                                    Input::new(&self.agenda_input)
+                                        .id("agenda-title")
+                                        .aria_label("Etkinlik"),
+                                )
+                                .child(Button::new("add-agenda").primary().label("Ekle").on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        let time =
+                                            this.agenda_time_input.read(cx).value().to_string();
+                                        let title = this.agenda_input.read(cx).value().to_string();
+                                        this.add_agenda_item(time, title, window, cx);
+                                    }),
+                                )),
+                        )
+                        .child(if self.data.agenda.is_empty() {
+                            div()
+                                .text_color(cx.theme().muted_foreground)
+                                .child("Bugün için planlı etkinlik yok.")
+                        } else {
+                            div().flex().flex_col().gap_2().children(rows)
+                        }),
+                );
+            }
+            Page::Focus => {
+                let start_label = if self.focus_running {
+                    "Duraklat"
+                } else {
+                    "Başlat"
+                };
+                let time = self.format_focus_time();
+                content = content.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap_4()
+                        .p_6()
+                        .rounded(px(14.))
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .child(div().text_size(px(52.)).font_semibold().child(time))
+                        .child(
+                            div()
+                                .text_color(cx.theme().muted_foreground)
+                                .child("25 dakikalık odak oturumu"),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .child(
+                                    Button::new("focus-toggle")
+                                        .primary()
+                                        .label(start_label)
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| this.toggle_focus(cx)),
+                                        ),
+                                )
+                                .child(
+                                    Button::new("focus-reset")
+                                        .secondary()
+                                        .label("Sıfırla")
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| this.reset_focus(cx)),
+                                        ),
+                                ),
+                        ),
+                );
+            }
+            Page::System => {
                 content = content.child(
                     div()
                         .flex()
                         .flex_wrap()
                         .gap_4()
-                        .child(self.card("Görevler", "Bugünkü işlerini buradan takip et.", cx))
-                        .child(self.card("Hızlı not", "Aklına gelenleri hemen kaydet.", cx))
-                        .child(self.card("Ajanda", "Günün planını gözden geçir.", cx))
-                        .child(self.card("Odak oturumu", "Kısa bir mola ver, sonra devam et.", cx))
                         .child(self.card(
-                            "Sistem durumu",
-                            "Temel sistem bilgileri burada yer alacak.",
+                            "Çalışma alanı",
+                            "Veriler cihazında yerel olarak saklanır.",
+                            cx,
+                        ))
+                        .child(self.card(
+                            "Kayıtlar",
+                            &format!(
+                                "{} görev · {} not · {} ajanda öğesi",
+                                self.data.tasks.len(),
+                                self.data.notes.len(),
+                                self.data.agenda.len()
+                            ),
+                            cx,
+                        ))
+                        .child(self.card(
+                            "Bağlantı",
+                            "Prototip harici bir servise bağlanmıyor.",
+                            cx,
+                        ))
+                        .child(self.card(
+                            "Performans",
+                            "Ölçüm verisi olmadığı için örnek değer gösterilmiyor.",
                             cx,
                         )),
                 );
             }
-            Page::Tasks => {
-                content = content.child(self.card(
-                    "Görev listesi",
-                    "Görev ekleme, tamamlama ve saklama prototipin sonraki adımında etkinleştirilecek.",
-                    cx,
-                ));
-            }
-            Page::Notes => {
-                content = content.child(self.card(
-                    "Not defteri",
-                    "Hızlı not oluşturma ve düzenleme prototipin sonraki adımında etkinleştirilecek.",
-                    cx,
-                ));
-            }
-            Page::Agenda => {
-                content = content.child(self.card(
-                    "Bugünün planı",
-                    "Ajanda kayıtları ve zaman blokları prototipin sonraki adımında eklenecek.",
-                    cx,
-                ));
-            }
-            Page::Focus => {
-                content = content.child(self.card(
-                    "Odak sayacı",
-                    "Odak oturumu kontrolleri ve sayaç prototipin sonraki adımında eklenecek.",
-                    cx,
-                ));
-            }
-            Page::System => {
-                content = content.child(self.card(
-                    "Sistem özeti",
-                    "Gerçek sistem ölçümleri doğrulanmadan örnek değer gösterilmeyecek.",
-                    cx,
-                ));
-            }
             Page::Settings => {
-                content = content.child(self.card(
-                    "Kişiselleştirme",
-                    "Tema, ana sayfa widget'ları ve görünüm ayarları burada toplanacak.",
-                    cx,
-                ));
+                let widgets = HomeWidget::ALL.into_iter().map(|widget| {
+                    let enabled = self.data.widgets.contains(&widget);
+                    let label = if enabled {
+                        format!("✓  {}", widget.title())
+                    } else {
+                        format!("＋  {}", widget.title())
+                    };
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_4()
+                        .p_3()
+                        .rounded(px(10.))
+                        .bg(cx.theme().muted)
+                        .child(
+                            div()
+                                .flex_1()
+                                .flex_col()
+                                .gap_1()
+                                .child(div().font_semibold().child(widget.title()))
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(widget.description()),
+                                ),
+                        )
+                        .child(
+                            Button::new(format!("setting-widget-{widget:?}"))
+                                .secondary()
+                                .label(label)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.toggle_widget(widget, cx)
+                                })),
+                        )
+                });
+                content = content.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_4()
+                        .p_5()
+                        .rounded(px(14.))
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .child(div().text_size(px(16.)).font_semibold().child("Ana sayfa widget’ları"))
+                        .child(div().text_color(cx.theme().muted_foreground).child("Widget eklemek veya kaldırmak için seç. Ana sayfada oklarla sıralarını değiştirebilirsin."))
+                        .child(div().flex().flex_wrap().gap_2().children(widgets)),
+                );
             }
         }
 
@@ -226,7 +818,7 @@ impl Render for Dashboard {
             .child(div().h(px(14.)))
             .children(Page::ALL.into_iter().map(|page| {
                 let selected = self.page == page;
-                let button = Button::new(format!("nav-{:?}", page))
+                let button = Button::new(format!("nav-{page:?}"))
                     .label(format!("{}   {}", page.icon(), page.title()))
                     .w_full()
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -242,6 +834,11 @@ impl Render for Dashboard {
             }));
 
         let page_content = self.page_content(cx);
+        let theme_label = if Theme::global(cx).mode.is_dark() {
+            "☼  Aydınlık tema"
+        } else {
+            "◐  Karanlık tema"
+        };
 
         div()
             .flex()
@@ -273,14 +870,16 @@ impl Render for Dashboard {
                             .child(
                                 Button::new("toggle-theme")
                                     .secondary()
-                                    .label("◐  Tema")
-                                    .on_click(cx.listener(|_this, _, _, cx| {
+                                    .label(theme_label)
+                                    .on_click(cx.listener(|this, _, _, cx| {
                                         let next = if Theme::global(cx).mode.is_dark() {
                                             ThemeMode::Light
                                         } else {
                                             ThemeMode::Dark
                                         };
                                         Theme::change(next, None, cx);
+                                        this.data.dark_theme = next.is_dark();
+                                        this.persist();
                                         cx.notify();
                                     })),
                             ),
@@ -299,10 +898,34 @@ impl Render for Dashboard {
 fn main() {
     application().with_assets(assets::Assets).run(|cx| {
         init(cx);
-        Theme::change(ThemeMode::Dark, None, cx);
+        let data = DashboardData::load();
+        Theme::change(
+            if data.dark_theme {
+                ThemeMode::Dark
+            } else {
+                ThemeMode::Light
+            },
+            None,
+            cx,
+        );
 
-        open_window(WindowOptions::default(), cx, |_, cx| {
-            cx.new(|_| Dashboard::new())
+        let display_id = cx.displays().get(1).map(|display| display.id());
+        let window_options = WindowOptions {
+            window_bounds: Some(WindowBounds::centered(
+                display_id,
+                size(px(1440.), px(900.)),
+                cx,
+            )),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Personal Dashboard".into()),
+                ..TitlebarOptions::default()
+            }),
+            window_min_size: Some(size(px(980.), px(640.))),
+            ..WindowOptions::default()
+        };
+
+        open_window(window_options, cx, move |window, cx| {
+            cx.new(|cx| Dashboard::new(data, window, cx))
         })
         .detach_and_log_err(cx);
     });

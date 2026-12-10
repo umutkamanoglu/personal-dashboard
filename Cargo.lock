@@ -4964,6 +4964,8 @@ name = "personal-dashboard"
 version = "0.1.0"
 dependencies = [
  "gpui-kit",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
