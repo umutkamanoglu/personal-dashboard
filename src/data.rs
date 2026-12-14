@@ -56,10 +56,34 @@ impl HomeWidget {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ColorScheme {
+    #[default]
+    Default,
+    Catppuccin,
+    Dracula,
+    Nord,
+}
+
+impl ColorScheme {
+    pub const ALL: [Self; 4] = [Self::Default, Self::Catppuccin, Self::Dracula, Self::Nord];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Default => "GPUI varsayılanı",
+            Self::Catppuccin => "Catppuccin",
+            Self::Dracula => "Dracula",
+            Self::Nord => "Nord",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DashboardData {
     pub dark_theme: bool,
+    pub color_scheme: ColorScheme,
     pub widgets: Vec<HomeWidget>,
     pub tasks: Vec<TaskItem>,
     pub notes: Vec<String>,
@@ -70,6 +94,7 @@ impl Default for DashboardData {
     fn default() -> Self {
         Self {
             dark_theme: true,
+            color_scheme: ColorScheme::Default,
             widgets: HomeWidget::ALL.to_vec(),
             tasks: Vec::new(),
             notes: Vec::new(),
@@ -156,5 +181,21 @@ mod tests {
         assert_eq!(decoded.tasks, data.tasks);
         assert_eq!(decoded.agenda, data.agenda);
         assert_eq!(decoded.widgets, data.widgets);
+        assert_eq!(decoded.color_scheme, data.color_scheme);
+    }
+
+    #[test]
+    fn old_workspace_files_default_to_the_builtin_color_scheme() {
+        let encoded = serde_json::to_vec(&DashboardData::default()).expect("serialize workspace");
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&encoded).expect("parse workspace JSON");
+        value
+            .as_object_mut()
+            .expect("workspace object")
+            .remove("color_scheme");
+
+        let decoded: DashboardData =
+            serde_json::from_value(value).expect("deserialize older workspace");
+        assert_eq!(decoded.color_scheme, ColorScheme::Default);
     }
 }
