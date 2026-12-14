@@ -9,6 +9,7 @@ use gpui_kit::component::{
     input::{Input, InputEvent, InputState},
     scroll::ScrollableElement,
 };
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::time::Duration;
 
@@ -70,6 +71,19 @@ impl Page {
         }
     }
 }
+
+trait EnterMotion: IntoElement + Styled + Sized + 'static {
+    fn enter_motion(self, id: impl Into<ElementId>) -> impl IntoElement {
+        self.with_animation(
+            id,
+            Animation::new(Duration::from_millis(220))
+                .with_easing(gpui_kit::base::animation::ease_out_cubic),
+            |element, progress| element.opacity(progress).top(px(8. * (1. - progress))),
+        )
+    }
+}
+
+impl<T: IntoElement + Styled + Sized + 'static> EnterMotion for T {}
 
 struct Dashboard {
     page: Page,
@@ -291,7 +305,7 @@ impl Dashboard {
         )
     }
 
-    fn card(&self, title: &str, subtitle: &str, cx: &Context<Self>) -> Div {
+    fn card(&self, title: &str, subtitle: &str, cx: &Context<Self>) -> impl IntoElement {
         div()
             .flex()
             .flex_col()
@@ -313,9 +327,10 @@ impl Dashboard {
                     .text_color(cx.theme().muted_foreground)
                     .child(subtitle.to_string()),
             )
+            .enter_motion(format!("status-card-{title}"))
     }
 
-    fn page_content(&self, cx: &Context<Self>) -> Div {
+    fn page_content(&self, cx: &Context<Self>) -> impl IntoElement {
         let title = self.page.title();
         let description = self.page.description();
 
@@ -443,6 +458,7 @@ impl Dashboard {
                                                 .on_click(remove),
                                         ),
                                 )
+                                .enter_motion(format!("home-widget-{widget:?}"))
                         });
                 content = content.child(div().flex().flex_wrap().gap_4().children(widgets));
             }
@@ -472,6 +488,7 @@ impl Dashboard {
                                 .label("Sil")
                                 .on_click(remove),
                         )
+                        .enter_motion(format!("task-row-{index}"))
                 });
                 content = content.child(
                     div()
@@ -527,6 +544,7 @@ impl Dashboard {
                                 .label("Sil")
                                 .on_click(remove),
                         )
+                        .enter_motion(format!("note-row-{index}"))
                 });
                 content = content.child(
                     div()
@@ -590,6 +608,7 @@ impl Dashboard {
                                 .label("Sil")
                                 .on_click(remove),
                         )
+                        .enter_motion(format!("agenda-row-{index}"))
                 });
                 content = content.child(
                     div()
@@ -750,6 +769,7 @@ impl Dashboard {
                                     this.toggle_widget(widget, cx)
                                 })),
                         )
+                        .enter_motion(format!("settings-widget-{widget:?}"))
                 });
                 content = content.child(
                     div()
@@ -767,7 +787,7 @@ impl Dashboard {
             }
         }
 
-        content
+        content.enter_motion(format!("page-content-{:?}", self.page))
     }
 }
 
@@ -818,19 +838,46 @@ impl Render for Dashboard {
             .child(div().h(px(14.)))
             .children(Page::ALL.into_iter().map(|page| {
                 let selected = self.page == page;
-                let button = Button::new(format!("nav-{page:?}"))
-                    .label(format!("{}   {}", page.icon(), page.title()))
+                let primary = cx.theme().primary;
+                let primary_foreground = cx.theme().primary_foreground;
+                let muted = cx.theme().muted;
+                let foreground = cx.theme().foreground;
+
+                div()
+                    .id(format!("nav-{page:?}"))
+                    .flex()
+                    .items_center()
+                    .justify_start()
+                    .gap_3()
                     .w_full()
+                    .px_3()
+                    .py_2()
+                    .rounded(px(8.))
+                    .when(selected, |this| {
+                        this.bg(primary).text_color(primary_foreground)
+                    })
+                    .when(!selected, |this| this.text_color(foreground))
+                    .hover(move |style| {
+                        if selected {
+                            style.bg(primary)
+                        } else {
+                            style.bg(muted)
+                        }
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.page = page;
                         cx.notify();
-                    }));
-
-                if selected {
-                    button.primary().into_any_element()
-                } else {
-                    button.ghost().into_any_element()
-                }
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w(px(20.))
+                            .child(page.icon()),
+                    )
+                    .child(div().text_size(px(14.)).child(page.title()))
+                    .enter_motion(format!("nav-{page:?}-{selected}"))
             }));
 
         let page_content = self.page_content(cx);
@@ -892,6 +939,7 @@ impl Render for Dashboard {
                             .child(page_content),
                     ),
             )
+            .enter_motion("dashboard-root")
     }
 }
 
@@ -913,7 +961,7 @@ fn main() {
         let window_options = WindowOptions {
             window_bounds: Some(WindowBounds::centered(
                 display_id,
-                size(px(1440.), px(900.)),
+                size(px(1280.), px(800.)),
                 cx,
             )),
             titlebar: Some(TitlebarOptions {
