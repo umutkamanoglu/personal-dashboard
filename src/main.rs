@@ -25,16 +25,6 @@ pub(crate) enum Page {
 }
 
 impl Page {
-    const ALL: [Self; 7] = [
-        Self::Dashboard,
-        Self::Tasks,
-        Self::Notes,
-        Self::Agenda,
-        Self::Focus,
-        Self::System,
-        Self::Settings,
-    ];
-
     fn title(self) -> &'static str {
         match self {
             Self::Dashboard => "Ana sayfa",
@@ -70,6 +60,54 @@ impl Page {
             Self::Settings => "⚙",
         }
     }
+
+    fn nav_group(self) -> usize {
+        match self {
+            Self::Dashboard | Self::Tasks | Self::Notes => 0,
+            Self::Agenda | Self::Focus => 1,
+            Self::System | Self::Settings => 2,
+        }
+    }
+}
+
+const NAV_GROUPS: [(&str, &[Page]); 3] = [
+    (
+        "ÇALIŞMA ALANI",
+        &[Page::Dashboard, Page::Tasks, Page::Notes],
+    ),
+    ("PLANLAMA", &[Page::Agenda, Page::Focus]),
+    ("SİSTEM", &[Page::System, Page::Settings]),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SettingsTab {
+    General,
+    Appearance,
+    Home,
+}
+
+impl SettingsTab {
+    const ALL: [Self; 3] = [Self::General, Self::Appearance, Self::Home];
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::General => "Genel",
+            Self::Appearance => "Görünüm",
+            Self::Home => "Ana sayfa",
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Self::General => "⚙",
+            Self::Appearance => "◐",
+            Self::Home => "▦",
+        }
+    }
+}
+
+fn action_button(id: impl Into<ElementId>) -> Button {
+    Button::new(id).cursor_pointer()
 }
 
 trait EnterMotion: IntoElement + Styled + Sized + 'static {
@@ -281,6 +319,9 @@ struct Dashboard {
     focus_running: bool,
     focus_generation: u64,
     sidebar_collapsed: bool,
+    nav_group_expanded: [bool; 3],
+    settings_tab: SettingsTab,
+    settings_search: Entity<InputState>,
 }
 
 impl Dashboard {
@@ -289,6 +330,8 @@ impl Dashboard {
         let note_input = cx.new(|cx| InputState::new(window, cx).placeholder("Kısa bir not yaz…"));
         let agenda_input = cx.new(|cx| InputState::new(window, cx).placeholder("Etkinlik başlığı"));
         let agenda_time_input = cx.new(|cx| InputState::new(window, cx).placeholder("09:30"));
+        let settings_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Ayarlarda ara…"));
 
         let subscriptions = vec![
             cx.subscribe_in(&task_input, window, |this, state, event, window, cx| {
@@ -308,6 +351,11 @@ impl Dashboard {
                     this.add_agenda_item(time, title, window, cx);
                 }
             }),
+            cx.subscribe_in(&settings_search, window, |_, _, event, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            }),
         ];
 
         Self {
@@ -322,6 +370,9 @@ impl Dashboard {
             focus_running: false,
             focus_generation: 0,
             sidebar_collapsed: false,
+            nav_group_expanded: [true; 3],
+            settings_tab: SettingsTab::General,
+            settings_search,
         }
     }
 
@@ -347,6 +398,24 @@ impl Dashboard {
 
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         self.sidebar_collapsed = !self.sidebar_collapsed;
+        cx.notify();
+    }
+
+    fn toggle_nav_group(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(expanded) = self.nav_group_expanded.get_mut(index) {
+            *expanded = !*expanded;
+            cx.notify();
+        }
+    }
+
+    fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.page = page;
+        self.nav_group_expanded[page.nav_group()] = true;
+        cx.notify();
+    }
+
+    fn set_settings_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
+        self.settings_tab = tab;
         cx.notify();
     }
 
@@ -538,26 +607,673 @@ impl Dashboard {
             .enter_motion(format!("status-card-{title}"))
     }
 
+    fn settings_content(&self, cx: &Context<Self>) -> impl IntoElement {
+        let query = self.settings_search.read(cx).value().trim().to_lowercase();
+        let searching = !query.is_empty();
+        let theme_words = ["görünüm", "tema", "renk şeması", "dark", "light"];
+        let home_words = ["ana sayfa", "widget", "kart"];
+        let general_words = ["genel", "karanlık", "aydınlık", "yerel", "hakkında"];
+        let show_general = if searching {
+            query_matches(&query, &general_words)
+        } else {
+            self.settings_tab == SettingsTab::General
+        };
+        let show_appearance = if searching {
+            query_matches(&query, &theme_words)
+                || ColorScheme::ALL
+                    .iter()
+                    .any(|scheme| query_matches(&query, &[scheme.title()]))
+        } else {
+            self.settings_tab == SettingsTab::Appearance
+        };
+        let show_home = if searching {
+            query_matches(&query, &home_words)
+                || HomeWidget::ALL
+                    .iter()
+                    .any(|widget| query_matches(&query, &[widget.title(), widget.description()]))
+        } else {
+            self.settings_tab == SettingsTab::Home
+        };
+        let no_results = !show_general && !show_appearance && !show_home;
+
+        let search_bar = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .p_3()
+            .rounded(px(14.))
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().background)
+            .child(
+                div()
+                    .text_size(px(18.))
+                    .text_color(cx.theme().muted_foreground)
+                    .child("⌕"),
+            )
+            .child(
+                div().flex_1().min_w_0().child(
+                    Input::new(&self.settings_search)
+                        .id("settings-search")
+                        .aria_label("Ayarlarda ara"),
+                ),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(cx.theme().muted_foreground)
+                    .child("ARA"),
+            );
+
+        let tabs = SettingsTab::ALL.into_iter().map(|tab| {
+            let selected = !searching && self.settings_tab == tab;
+            action_button(format!("settings-tab-{tab:?}"))
+                .when(selected, |this| this.primary())
+                .when(!selected, |this| this.ghost())
+                .label(format!("{}  {}", tab.icon(), tab.title()))
+                .on_click(cx.listener(move |this, _, _, cx| this.set_settings_tab(tab, cx)))
+        });
+        let tab_bar = div()
+            .flex()
+            .flex_wrap()
+            .gap_1()
+            .p_2()
+            .rounded(px(14.))
+            .bg(cx.theme().muted)
+            .children(tabs);
+
+        let mut sections = div().flex().flex_col().gap_4().w_full();
+        if show_general {
+            sections = sections.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .p_5()
+                    .rounded(px(16.))
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .bg(cx.theme().background)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(div().text_size(px(18.)).font_semibold().child("Genel"))
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child("Uygulama ve çalışma alanı tercihlerini buradan yönet."),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_3()
+                                    .flex_grow(1.)
+                                    .min_w(px(240.))
+                                    .p_4()
+                                    .rounded(px(13.))
+                                    .bg(cx.theme().muted)
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_3()
+                                            .child(
+                                                div()
+                                                    .size(px(36.))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .rounded(px(11.))
+                                                    .bg(cx.theme().background)
+                                                    .text_color(cx.theme().primary)
+                                                    .child("◐"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .flex_col()
+                                                    .gap_1()
+                                                    .child(div().font_semibold().child("Renk modu"))
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(12.))
+                                                            .text_color(cx.theme().muted_foreground)
+                                                            .child(if self.data.dark_theme {
+                                                                "Koyu görünüm açık"
+                                                            } else {
+                                                                "Açık görünüm açık"
+                                                            }),
+                                                    ),
+                                            ),
+                                    )
+                                    .child(
+                                        action_button("settings-toggle-theme")
+                                            .secondary()
+                                            .label(if self.data.dark_theme {
+                                                "Açık temaya geç"
+                                            } else {
+                                                "Koyu temaya geç"
+                                            })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.toggle_theme_mode(cx)
+                                            })),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_3()
+                                    .flex_grow(1.)
+                                    .min_w(px(240.))
+                                    .p_4()
+                                    .rounded(px(13.))
+                                    .bg(cx.theme().muted)
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_3()
+                                            .child(
+                                                div()
+                                                    .size(px(36.))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .rounded(px(11.))
+                                                    .bg(cx.theme().background)
+                                                    .text_color(cx.theme().primary)
+                                                    .child("⌂"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap_1()
+                                                    .child(div().font_semibold().child("Yerel çalışma alanı"))
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(12.))
+                                                            .text_color(cx.theme().muted_foreground)
+                                                            .child("Görevler, notlar ve ajanda cihazında saklanır."),
+                                                    ),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .p_3()
+                                            .rounded(px(10.))
+                                            .bg(cx.theme().background)
+                                            .child(div().text_size(px(12.)).child("Sürüm"))
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.))
+                                                    .text_color(cx.theme().muted_foreground)
+                                                    .child("0.1.0 · Yerel prototip"),
+                                            ),
+                                    ),
+                            ),
+                    ),
+            );
+        }
+
+        if show_appearance {
+            let show_all_schemes = query_matches(&query, &theme_words);
+            let schemes = ColorScheme::ALL
+                .into_iter()
+                .filter(|scheme| {
+                    !searching || show_all_schemes || query_matches(&query, &[scheme.title()])
+                })
+                .map(|scheme| {
+                    let selected = self.data.color_scheme == scheme;
+                    let primary = theme_preview_color(scheme);
+                    let border = if selected {
+                        cx.theme().primary
+                    } else {
+                        cx.theme().border
+                    };
+                    div()
+                        .id(format!("theme-card-{scheme:?}"))
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .flex_grow(1.)
+                        .w(px(185.))
+                        .max_w_full()
+                        .p_4()
+                        .rounded(px(14.))
+                        .border_1()
+                        .border_color(border)
+                        .bg(cx.theme().muted)
+                        .cursor_pointer()
+                        .hover(|style| style.bg(cx.theme().background))
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.set_color_scheme(scheme, cx)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .gap_1()
+                                .h(px(38.))
+                                .p_1()
+                                .rounded(px(10.))
+                                .bg(cx.theme().background)
+                                .child(div().w(px(28.)).rounded(px(7.)).bg(rgb(primary)))
+                                .child(div().flex_1().rounded(px(7.)).bg(cx.theme().muted))
+                                .child(div().w(px(34.)).rounded(px(7.)).bg(cx.theme().border)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(div().font_semibold().child(scheme.title()))
+                                        .child(
+                                            div()
+                                                .text_size(px(12.))
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(if selected {
+                                                    "Şu an kullanılıyor"
+                                                } else {
+                                                    "Seçmek için tıkla"
+                                                }),
+                                        ),
+                                )
+                                .when(selected, |this| {
+                                    this.child(
+                                        div()
+                                            .size(px(22.))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .rounded_full()
+                                            .bg(cx.theme().primary)
+                                            .text_color(cx.theme().primary_foreground)
+                                            .child("✓"),
+                                    )
+                                }),
+                        )
+                });
+            sections = sections.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .p_5()
+                    .rounded(px(16.))
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .bg(cx.theme().background)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(div().text_size(px(18.)).font_semibold().child("Görünüm"))
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child("Renk paletini seç. Açık ve koyu mod seçili palete uyarlanır."),
+                            ),
+                    )
+                    .child(div().flex().flex_wrap().gap_3().children(schemes)),
+            );
+        }
+
+        if show_home {
+            let show_all_widgets = query_matches(&query, &home_words);
+            let widgets = HomeWidget::ALL
+                .into_iter()
+                .filter(|widget| {
+                    !searching
+                        || show_all_widgets
+                        || query_matches(&query, &[widget.title(), widget.description()])
+                })
+                .map(|widget| {
+                    let position = self.data.widgets.iter().position(|item| *item == widget);
+                    let enabled = position.is_some();
+                    let mut tile = div()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .flex_grow(1.)
+                        .w(px(270.))
+                        .max_w_full()
+                        .p_4()
+                        .rounded(px(14.))
+                        .border_1()
+                        .border_color(if enabled {
+                            cx.theme().primary
+                        } else {
+                            cx.theme().border
+                        })
+                        .bg(cx.theme().muted)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_3()
+                                .child(
+                                    div()
+                                        .size(px(38.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(px(12.))
+                                        .bg(cx.theme().background)
+                                        .text_color(cx.theme().primary)
+                                        .text_size(px(17.))
+                                        .child(widget.icon()),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(div().font_semibold().child(widget.title()))
+                                        .child(
+                                            div()
+                                                .text_size(px(12.))
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(widget.description()),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    action_button(format!("settings-widget-toggle-{widget:?}"))
+                                        .when(enabled, |this| this.primary())
+                                        .when(!enabled, |this| this.secondary())
+                                        .label(if enabled { "Ana sayfada" } else { "Ekle" })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.toggle_widget(widget, cx)
+                                        })),
+                                ),
+                        );
+                    if let Some(index) = position {
+                        tile = tile.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    action_button(format!("settings-widget-up-{widget:?}"))
+                                        .ghost()
+                                        .label("↑")
+                                        .accessibility_label(format!(
+                                            "{} öğesini yukarı taşı",
+                                            widget.title()
+                                        ))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.move_widget(index, -1, cx)
+                                        })),
+                                )
+                                .child(
+                                    action_button(format!("settings-widget-down-{widget:?}"))
+                                        .ghost()
+                                        .label("↓")
+                                        .accessibility_label(format!(
+                                            "{} öğesini aşağı taşı",
+                                            widget.title()
+                                        ))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.move_widget(index, 1, cx)
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .ml_auto()
+                                        .text_size(px(12.))
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(format!("Sıra {}", index + 1)),
+                                ),
+                        );
+                    }
+                    tile.enter_motion(format!("settings-widget-{widget:?}"))
+                });
+            let active_widgets = self.data.widgets.len();
+            sections = sections.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .p_5()
+                    .rounded(px(16.))
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .bg(cx.theme().background)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_size(px(18.))
+                                    .font_semibold()
+                                    .child("Ana sayfa widget’ları"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child("Gösterilecek kartları ve sıralarını buradan düzenle."),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .p_3()
+                            .rounded(px(12.))
+                            .bg(cx.theme().muted)
+                            .child(
+                                div()
+                                    .size(px(34.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(10.))
+                                    .bg(cx.theme().background)
+                                    .text_color(cx.theme().primary)
+                                    .child("▦"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(div().font_semibold().child(format!(
+                                        "{active_widgets} / {} etkin",
+                                        HomeWidget::ALL.len()
+                                    )))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.))
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child("Değişiklikler otomatik kaydedilir."),
+                                    ),
+                            ),
+                    )
+                    .child(div().flex().flex_wrap().gap_3().children(widgets)),
+            );
+        }
+
+        let result = div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .w_full()
+            .child(search_bar)
+            .child(tab_bar)
+            .when(no_results, |this| {
+                this.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap_2()
+                        .p_8()
+                        .rounded(px(16.))
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .bg(cx.theme().muted)
+                        .child(div().text_size(px(28.)).child("⌕"))
+                        .child(div().font_semibold().child("Sonuç bulunamadı"))
+                        .child(
+                            div()
+                                .text_size(px(13.))
+                                .text_color(cx.theme().muted_foreground)
+                                .child("Arama ifadesini değiştirip yeniden deneyebilirsin."),
+                        ),
+                )
+            })
+            .child(sections);
+
+        result.enter_motion("settings-content")
+    }
+
     fn page_content(&self, cx: &Context<Self>) -> impl IntoElement {
         let title = self.page.title();
         let description = self.page.description();
 
+        let page_icon = self.page.icon();
         let mut content = div().flex().flex_col().gap_6().w_full().child(
             div()
                 .flex()
-                .flex_col()
-                .gap_2()
-                .child(div().text_size(px(28.)).font_semibold().child(title))
+                .items_center()
+                .gap_4()
                 .child(
                     div()
-                        .text_size(px(14.))
-                        .text_color(cx.theme().muted_foreground)
-                        .child(description),
+                        .size(px(48.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(15.))
+                        .bg(cx.theme().muted)
+                        .text_color(cx.theme().primary)
+                        .text_size(px(22.))
+                        .child(page_icon),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(div().text_size(px(28.)).font_semibold().child(title))
+                        .child(
+                            div()
+                                .text_size(px(14.))
+                                .text_color(cx.theme().muted_foreground)
+                                .child(description),
+                        ),
                 ),
         );
 
         match self.page {
             Page::Dashboard => {
+                let metrics = [
+                    (
+                        "✓",
+                        self.data
+                            .tasks
+                            .iter()
+                            .filter(|task| !task.done)
+                            .count()
+                            .to_string(),
+                        "Açık görev",
+                    ),
+                    ("▤", self.data.notes.len().to_string(), "Not"),
+                    ("▦", self.data.agenda.len().to_string(), "Ajanda kaydı"),
+                    ("◷", self.format_focus_time(), "Odak süresi"),
+                ];
+                content = content.child(div().flex().flex_wrap().gap_3().children(
+                    metrics.into_iter().map(|(icon, value, label)| {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .flex_grow(1.)
+                            .min_w(px(145.))
+                            .p_4()
+                            .rounded(px(14.))
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .bg(cx.theme().muted)
+                            .child(
+                                div()
+                                    .size(px(36.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(11.))
+                                    .bg(cx.theme().background)
+                                    .text_color(cx.theme().primary)
+                                    .child(icon),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(div().font_semibold().child(value))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.))
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(label),
+                                    ),
+                            )
+                    }),
+                ));
+                content = content.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(18.))
+                                .font_semibold()
+                                .child("Çalışma alanın"),
+                        )
+                        .child(
+                            action_button("open-settings-widgets")
+                                .ghost()
+                                .label("Widget’ları düzenle  →")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.set_page(Page::Settings, cx);
+                                    this.set_settings_tab(SettingsTab::Home, cx);
+                                })),
+                        ),
+                );
                 let widgets =
                     self.data
                         .widgets
@@ -612,8 +1328,7 @@ impl Dashboard {
                                 HomeWidget::System => Page::System,
                             };
                             let open = cx.listener(move |this, _, _, cx| {
-                                this.page = destination;
-                                cx.notify();
+                                this.set_page(destination, cx);
                             });
                             let up =
                                 cx.listener(move |this, _, _, cx| this.move_widget(index, -1, cx));
@@ -624,14 +1339,38 @@ impl Dashboard {
                                 .flex()
                                 .flex_col()
                                 .gap_3()
-                                .w(px(280.))
+                                .flex_grow(1.)
+                                .w(px(260.))
                                 .max_w_full()
                                 .p_5()
                                 .rounded(px(14.))
                                 .border_1()
                                 .border_color(cx.theme().border)
-                                .bg(cx.theme().background)
-                                .child(div().text_size(px(16.)).font_semibold().child(title))
+                                .bg(cx.theme().muted)
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_3()
+                                        .child(
+                                            div()
+                                                .size(px(34.))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .rounded(px(10.))
+                                                .bg(cx.theme().background)
+                                                .text_color(cx.theme().primary)
+                                                .child(widget.icon()),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .text_size(px(16.))
+                                                .font_semibold()
+                                                .child(title),
+                                        ),
+                                )
                                 .child(
                                     div()
                                         .text_size(px(13.))
@@ -643,25 +1382,25 @@ impl Dashboard {
                                         .flex()
                                         .gap_1()
                                         .child(
-                                            Button::new(format!("widget-up-{index}"))
+                                            action_button(format!("widget-up-{index}"))
                                                 .ghost()
                                                 .label("↑")
                                                 .on_click(up),
                                         )
                                         .child(
-                                            Button::new(format!("widget-down-{index}"))
+                                            action_button(format!("widget-down-{index}"))
                                                 .ghost()
                                                 .label("↓")
                                                 .on_click(down),
                                         )
                                         .child(
-                                            Button::new(format!("widget-open-{index}"))
+                                            action_button(format!("widget-open-{index}"))
                                                 .primary()
                                                 .label("Aç")
                                                 .on_click(open),
                                         )
                                         .child(
-                                            Button::new(format!("widget-remove-{index}"))
+                                            action_button(format!("widget-remove-{index}"))
                                                 .ghost()
                                                 .label("Kaldır")
                                                 .on_click(remove),
@@ -669,7 +1408,45 @@ impl Dashboard {
                                 )
                                 .enter_motion(format!("home-widget-{widget:?}"))
                         });
-                content = content.child(div().flex().flex_wrap().gap_4().children(widgets));
+                content = content.child(if self.data.widgets.is_empty() {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap_3()
+                        .w_full()
+                        .p_8()
+                        .rounded(px(14.))
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .bg(cx.theme().muted)
+                        .child(
+                            div()
+                                .text_size(px(28.))
+                                .text_color(cx.theme().primary)
+                                .child("▦"),
+                        )
+                        .child(div().font_semibold().child("Ana sayfan henüz boş"))
+                        .child(
+                            div()
+                                .text_size(px(13.))
+                                .text_color(cx.theme().muted_foreground)
+                                .child(
+                                    "İhtiyacın olan kartları widget ayarlarından ekleyebilirsin.",
+                                ),
+                        )
+                        .child(
+                            action_button("empty-home-add-widget")
+                                .primary()
+                                .label("Widget ekle")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.set_page(Page::Settings, cx);
+                                    this.set_settings_tab(SettingsTab::Home, cx);
+                                })),
+                        )
+                } else {
+                    div().flex().flex_wrap().gap_4().children(widgets)
+                });
             }
             Page::Tasks => {
                 let rows = self.data.tasks.iter().enumerate().map(|(index, task)| {
@@ -683,16 +1460,18 @@ impl Dashboard {
                         .justify_between()
                         .gap_3()
                         .p_3()
-                        .rounded(px(10.))
+                        .rounded(px(11.))
+                        .border_1()
+                        .border_color(cx.theme().border)
                         .bg(cx.theme().muted)
                         .child(
-                            Button::new(format!("task-toggle-{index}"))
+                            action_button(format!("task-toggle-{index}"))
                                 .ghost()
                                 .label(format!("{}  {title}", if done { "✓" } else { "○" }))
                                 .on_click(toggle),
                         )
                         .child(
-                            Button::new(format!("task-remove-{index}"))
+                            action_button(format!("task-remove-{index}"))
                                 .ghost()
                                 .label("Sil")
                                 .on_click(remove),
@@ -708,17 +1487,21 @@ impl Dashboard {
                         .rounded(px(14.))
                         .border_1()
                         .border_color(cx.theme().border)
+                        .bg(cx.theme().muted)
                         .child(
                             div()
                                 .flex()
+                                .flex_wrap()
                                 .items_center()
                                 .gap_3()
                                 .child(
                                     Input::new(&self.task_input)
+                                        .flex_1()
+                                        .min_w_0()
                                         .id("new-task")
                                         .aria_label("Yeni görev"),
                                 )
-                                .child(Button::new("add-task").primary().label("Ekle").on_click(
+                                .child(action_button("add-task").primary().label("Ekle").on_click(
                                     cx.listener(|this, _, window, cx| {
                                         let title = this.task_input.read(cx).value().to_string();
                                         this.add_task(title, window, cx);
@@ -744,11 +1527,13 @@ impl Dashboard {
                         .justify_between()
                         .gap_3()
                         .p_3()
-                        .rounded(px(10.))
+                        .rounded(px(11.))
+                        .border_1()
+                        .border_color(cx.theme().border)
                         .bg(cx.theme().muted)
-                        .child(div().flex_1().child(note))
+                        .child(div().flex_1().min_w_0().child(note))
                         .child(
-                            Button::new(format!("note-remove-{index}"))
+                            action_button(format!("note-remove-{index}"))
                                 .ghost()
                                 .label("Sil")
                                 .on_click(remove),
@@ -764,22 +1549,29 @@ impl Dashboard {
                         .rounded(px(14.))
                         .border_1()
                         .border_color(cx.theme().border)
+                        .bg(cx.theme().muted)
                         .child(
                             div()
                                 .flex()
+                                .flex_wrap()
                                 .items_center()
                                 .gap_3()
                                 .child(
                                     Input::new(&self.note_input)
+                                        .flex_1()
+                                        .min_w_0()
                                         .id("new-note")
                                         .aria_label("Yeni not"),
                                 )
-                                .child(Button::new("add-note").primary().label("Kaydet").on_click(
-                                    cx.listener(|this, _, window, cx| {
-                                        let note = this.note_input.read(cx).value().to_string();
-                                        this.add_note(note, window, cx);
-                                    }),
-                                )),
+                                .child(
+                                    action_button("add-note")
+                                        .primary()
+                                        .label("Kaydet")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            let note = this.note_input.read(cx).value().to_string();
+                                            this.add_note(note, window, cx);
+                                        })),
+                                ),
                         )
                         .child(if self.data.notes.is_empty() {
                             div()
@@ -802,17 +1594,29 @@ impl Dashboard {
                         .justify_between()
                         .gap_3()
                         .p_3()
-                        .rounded(px(10.))
+                        .rounded(px(11.))
+                        .border_1()
+                        .border_color(cx.theme().border)
                         .bg(cx.theme().muted)
                         .child(
                             div()
                                 .flex()
+                                .items_center()
                                 .gap_4()
-                                .child(div().font_semibold().child(time))
+                                .child(
+                                    div()
+                                        .px_2()
+                                        .py_1()
+                                        .rounded(px(7.))
+                                        .bg(cx.theme().background)
+                                        .text_color(cx.theme().primary)
+                                        .font_semibold()
+                                        .child(time),
+                                )
                                 .child(title),
                         )
                         .child(
-                            Button::new(format!("agenda-remove-{index}"))
+                            action_button(format!("agenda-remove-{index}"))
                                 .ghost()
                                 .label("Sil")
                                 .on_click(remove),
@@ -828,9 +1632,11 @@ impl Dashboard {
                         .rounded(px(14.))
                         .border_1()
                         .border_color(cx.theme().border)
+                        .bg(cx.theme().muted)
                         .child(
                             div()
                                 .flex()
+                                .flex_wrap()
                                 .items_center()
                                 .gap_3()
                                 .child(
@@ -842,16 +1648,22 @@ impl Dashboard {
                                 .child(
                                     Input::new(&self.agenda_input)
                                         .id("agenda-title")
-                                        .aria_label("Etkinlik"),
+                                        .aria_label("Etkinlik")
+                                        .flex_1()
+                                        .min_w_0(),
                                 )
-                                .child(Button::new("add-agenda").primary().label("Ekle").on_click(
-                                    cx.listener(|this, _, window, cx| {
-                                        let time =
-                                            this.agenda_time_input.read(cx).value().to_string();
-                                        let title = this.agenda_input.read(cx).value().to_string();
-                                        this.add_agenda_item(time, title, window, cx);
-                                    }),
-                                )),
+                                .child(
+                                    action_button("add-agenda")
+                                        .primary()
+                                        .label("Ekle")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            let time =
+                                                this.agenda_time_input.read(cx).value().to_string();
+                                            let title =
+                                                this.agenda_input.read(cx).value().to_string();
+                                            this.add_agenda_item(time, title, window, cx);
+                                        })),
+                                ),
                         )
                         .child(if self.data.agenda.is_empty() {
                             div()
@@ -873,12 +1685,26 @@ impl Dashboard {
                     div()
                         .flex()
                         .flex_col()
-                        .items_start()
+                        .items_center()
                         .gap_4()
+                        .w_full()
                         .p_6()
-                        .rounded(px(14.))
+                        .rounded(px(16.))
                         .border_1()
                         .border_color(cx.theme().border)
+                        .bg(cx.theme().muted)
+                        .child(
+                            div()
+                                .size(px(52.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(16.))
+                                .bg(cx.theme().background)
+                                .text_color(cx.theme().primary)
+                                .text_size(px(22.))
+                                .child("◷"),
+                        )
                         .child(div().text_size(px(52.)).font_semibold().child(time))
                         .child(
                             div()
@@ -888,9 +1714,10 @@ impl Dashboard {
                         .child(
                             div()
                                 .flex()
+                                .items_center()
                                 .gap_2()
                                 .child(
-                                    Button::new("focus-toggle")
+                                    action_button("focus-toggle")
                                         .primary()
                                         .label(start_label)
                                         .on_click(
@@ -898,7 +1725,7 @@ impl Dashboard {
                                         ),
                                 )
                                 .child(
-                                    Button::new("focus-reset")
+                                    action_button("focus-reset")
                                         .secondary()
                                         .label("Sıfırla")
                                         .on_click(
@@ -941,120 +1768,109 @@ impl Dashboard {
                         )),
                 );
             }
-            Page::Settings => {
-                let schemes = ColorScheme::ALL.into_iter().map(|scheme| {
-                    let selected = self.data.color_scheme == scheme;
-                    let border = if selected {
-                        cx.theme().primary
-                    } else {
-                        cx.theme().border
-                    };
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_3()
-                        .w(px(250.))
-                        .max_w_full()
-                        .p_3()
-                        .rounded(px(10.))
-                        .border_1()
-                        .border_color(border)
-                        .bg(cx.theme().muted)
-                        .child(
-                            div()
-                                .size(px(20.))
-                                .rounded(px(6.))
-                                .bg(rgb(theme_preview_color(scheme))),
-                        )
-                        .child(div().flex_1().child(scheme.title()))
-                        .child(
-                            Button::new(format!("scheme-{scheme:?}"))
-                                .secondary()
-                                .label(if selected { "Etkin" } else { "Seç" })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.set_color_scheme(scheme, cx)
-                                })),
-                        )
-                });
-                let widgets = HomeWidget::ALL.into_iter().map(|widget| {
-                    let enabled = self.data.widgets.contains(&widget);
-                    let label = if enabled {
-                        format!("✓  {}", widget.title())
-                    } else {
-                        format!("＋  {}", widget.title())
-                    };
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_4()
-                        .p_3()
-                        .rounded(px(10.))
-                        .bg(cx.theme().muted)
-                        .child(
-                            div()
-                                .flex_1()
-                                .flex_col()
-                                .gap_1()
-                                .child(div().font_semibold().child(widget.title()))
-                                .child(
-                                    div()
-                                        .text_size(px(12.))
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(widget.description()),
-                                ),
-                        )
-                        .child(
-                            Button::new(format!("setting-widget-{widget:?}"))
-                                .secondary()
-                                .label(label)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.toggle_widget(widget, cx)
-                                })),
-                        )
-                        .enter_motion(format!("settings-widget-{widget:?}"))
-                });
-                content = content
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_4()
-                            .p_5()
-                            .rounded(px(14.))
-                            .border_1()
-                            .border_color(cx.theme().border)
-                            .child(div().text_size(px(16.)).font_semibold().child("Renk şeması"))
-                            .child(
-                                div()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child("Varsayılan, Catppuccin, Dracula veya Nord paletini seç. Tema düğmesi seçili paletin açık/koyu sürümünü değiştirir."),
-                            )
-                            .child(div().flex().flex_wrap().gap_2().children(schemes)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_4()
-                            .p_5()
-                            .rounded(px(14.))
-                            .border_1()
-                            .border_color(cx.theme().border)
-                            .child(div().text_size(px(16.)).font_semibold().child("Ana sayfa widget’ları"))
-                            .child(div().text_color(cx.theme().muted_foreground).child("Widget eklemek veya kaldırmak için seç. Ana sayfada oklarla sıralarını değiştirebilirsin."))
-                            .child(div().flex().flex_wrap().gap_2().children(widgets)),
-                    );
-            }
+            Page::Settings => content = content.child(self.settings_content(cx)),
         }
 
         content.enter_motion(format!("page-content-{:?}", self.page))
     }
 }
 
+fn query_matches(query: &str, values: &[&str]) -> bool {
+    values
+        .iter()
+        .any(|value| value.to_lowercase().contains(query))
+}
+
 impl Render for Dashboard {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut nav_items = Vec::new();
+        for (group_index, (title, pages)) in NAV_GROUPS.iter().enumerate() {
+            let expanded = self.nav_group_expanded[group_index];
+            let collapsed = self.sidebar_collapsed;
+            nav_items.push(
+                div()
+                    .id(format!("nav-group-{group_index}"))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .w_full()
+                    .mt_3()
+                    .px_3()
+                    .py_2()
+                    .rounded(px(9.))
+                    .text_color(cx.theme().muted_foreground)
+                    .cursor_pointer()
+                    .hover(|style| style.bg(cx.theme().muted))
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.toggle_nav_group(group_index, cx)),
+                    )
+                    .child(
+                        div()
+                            .text_size(if collapsed { px(14.) } else { px(10.) })
+                            .font_semibold()
+                            .child(if collapsed { "⋯" } else { title }),
+                    )
+                    .when(!collapsed, |this| {
+                        this.child(div().text_size(px(11.)).child(if expanded {
+                            "⌄"
+                        } else {
+                            "›"
+                        }))
+                    })
+                    .into_any_element(),
+            );
+
+            if expanded {
+                for page in pages.iter().copied() {
+                    let selected = self.page == page;
+                    let primary = cx.theme().primary;
+                    let primary_foreground = cx.theme().primary_foreground;
+                    let muted = cx.theme().muted;
+                    let foreground = cx.theme().foreground;
+                    let select_page = cx.listener(move |this, _, _, cx| this.set_page(page, cx));
+                    nav_items.push(
+                        div()
+                            .id(format!("nav-{page:?}"))
+                            .flex()
+                            .items_center()
+                            .justify_start()
+                            .when(collapsed, |this| this.justify_center())
+                            .gap_3()
+                            .w_full()
+                            .px_3()
+                            .py_2p5()
+                            .rounded(px(10.))
+                            .when(selected, |this| {
+                                this.bg(primary).text_color(primary_foreground)
+                            })
+                            .when(!selected, |this| this.text_color(foreground))
+                            .hover(move |style| {
+                                if selected {
+                                    style.bg(primary)
+                                } else {
+                                    style.bg(muted)
+                                }
+                            })
+                            .cursor_pointer()
+                            .on_click(select_page)
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .w(px(20.))
+                                    .child(page.icon()),
+                            )
+                            .when(!collapsed, |this| {
+                                this.child(div().text_size(px(14.)).child(page.title()))
+                            })
+                            .enter_motion(format!("nav-{page:?}-{selected}-{collapsed}"))
+                            .into_any_element(),
+                    );
+                }
+            }
+        }
         let sidebar = div()
             .flex()
             .flex_col()
@@ -1069,6 +1885,7 @@ impl Render for Dashboard {
             .when(!self.sidebar_collapsed, |this| this.p_4())
             .border_r_1()
             .border_color(cx.theme().border)
+            .bg(cx.theme().sidebar)
             .child(
                 div()
                     .flex()
@@ -1081,11 +1898,11 @@ impl Render for Dashboard {
                     .py_4()
                     .child(
                         div()
-                            .size(px(34.))
+                            .size(px(36.))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .rounded(px(10.))
+                            .rounded(px(12.))
                             .bg(cx.theme().primary)
                             .text_color(cx.theme().primary_foreground)
                             .font_semibold()
@@ -1102,61 +1919,13 @@ impl Render for Dashboard {
                                     div()
                                         .text_size(px(12.))
                                         .text_color(cx.theme().muted_foreground)
-                                        .child("Dashboard"),
+                                        .child("Kişisel çalışma alanı"),
                                 ),
                         )
                     }),
             )
-            .child(div().h(px(14.)))
-            .children(Page::ALL.into_iter().map(|page| {
-                let selected = self.page == page;
-                let primary = cx.theme().primary;
-                let primary_foreground = cx.theme().primary_foreground;
-                let muted = cx.theme().muted;
-                let foreground = cx.theme().foreground;
-
-                div()
-                    .id(format!("nav-{page:?}"))
-                    .flex()
-                    .items_center()
-                    .justify_start()
-                    .when(self.sidebar_collapsed, |this| this.justify_center())
-                    .gap_3()
-                    .w_full()
-                    .px_3()
-                    .py_2()
-                    .rounded(px(8.))
-                    .when(selected, |this| {
-                        this.bg(primary).text_color(primary_foreground)
-                    })
-                    .when(!selected, |this| this.text_color(foreground))
-                    .hover(move |style| {
-                        if selected {
-                            style.bg(primary)
-                        } else {
-                            style.bg(muted)
-                        }
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.page = page;
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .w(px(20.))
-                            .child(page.icon()),
-                    )
-                    .when(!self.sidebar_collapsed, |this| {
-                        this.child(div().text_size(px(14.)).child(page.title()))
-                    })
-                    .enter_motion(format!(
-                        "nav-{page:?}-{selected}-{}",
-                        self.sidebar_collapsed
-                    ))
-            }));
+            .child(div().h(px(8.)))
+            .children(nav_items);
 
         let page_content = self.page_content(cx);
         let theme_label = if Theme::global(cx).mode.is_dark() {
@@ -1195,7 +1964,7 @@ impl Render for Dashboard {
                                     .items_center()
                                     .gap_3()
                                     .child(
-                                        Button::new("toggle-sidebar")
+                                        action_button("toggle-sidebar")
                                             .ghost()
                                             .label(if self.sidebar_collapsed {
                                                 "»"
@@ -1219,7 +1988,7 @@ impl Render for Dashboard {
                                     ),
                             )
                             .child(
-                                Button::new("toggle-theme")
+                                action_button("toggle-theme")
                                     .secondary()
                                     .label(theme_label)
                                     .on_click(
@@ -1248,11 +2017,11 @@ fn main() {
 
         let display_id = cx.displays().get(1).map(|display| display.id());
         let window_options = WindowOptions {
-            window_bounds: Some(WindowBounds::centered(
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 display_id,
-                size(px(1100.), px(720.)),
+                size(px(980.), px(640.)),
                 cx,
-            )),
+            ))),
             titlebar: Some(TitlebarOptions {
                 title: Some("Personal Dashboard".into()),
                 ..TitlebarOptions::default()

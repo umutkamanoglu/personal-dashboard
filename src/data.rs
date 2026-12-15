@@ -54,6 +54,16 @@ impl HomeWidget {
             Self::System => "Cihaz ve uygulama bilgileri.",
         }
     }
+
+    pub fn icon(self) -> &'static str {
+        match self {
+            Self::Tasks => "✓",
+            Self::QuickNote => "▤",
+            Self::Agenda => "▦",
+            Self::Focus => "◷",
+            Self::System => "◈",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
